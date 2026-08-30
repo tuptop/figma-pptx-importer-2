@@ -2,7 +2,7 @@
 
 export interface SlideElement {
   type: "text" | "image" | "shape" | "rect";
-  x: number;       // в пикселях (EMU → px)
+  x: number;
   y: number;
   width: number;
   height: number;
@@ -12,16 +12,35 @@ export interface TextElement extends SlideElement {
   type: "text";
   content: string;
   fontSize: number;
-  fontColor: string;   // hex без #, например "FF0000"
+  fontColor: string;
   bold: boolean;
   italic: boolean;
   align: "LEFT" | "CENTER" | "RIGHT";
   paragraphs: TextParagraph[];
+  // Общие необязательные свойства (fallback для runs)
+  fontFamily?: string;
+  underline?: boolean;
+  strikethrough?: boolean;
+  letterSpacing?: number;
+  lineHeight?: number;
+  textCase?: TextCase;
 }
+
+export type TextCase =
+    | "ORIGINAL"
+    | "UPPER"
+    | "LOWER"
+    | "TITLE"
+    | "SMALL_CAPS"
+    | "SMALL_CAPS_FORCED";
 
 export interface TextParagraph {
   runs: TextRun[];
   align: "LEFT" | "CENTER" | "RIGHT";
+  lineHeight?: number;
+  lineHeightUnit?: "PIXELS" | "PERCENT";
+  letterSpacing?: number;
+  textCase?: TextCase;
 }
 
 export interface TextRun {
@@ -30,34 +49,41 @@ export interface TextRun {
   fontColor: string;
   bold: boolean;
   italic: boolean;
+  // Поддерживаемые дополнительные стили
+  fontFamily?: string;
+  fontStyle?: string;
+  underline?: boolean;
+  strikethrough?: boolean;
+  letterSpacing?: number;
+  lineHeight?: number;
+  textCase?: TextCase;
 }
 
 export interface ImageElement extends SlideElement {
   type: "image";
-  data: Uint8Array;   // бинарные данные изображения
+  data: Uint8Array;
   mimeType: string;
 }
 
 export interface RectElement extends SlideElement {
   type: "rect";
-  fillColor: string;    // hex без #, "" = нет заливки
-  strokeColor: string;  // hex без #, "" = нет обводки
+  fillColor: string;
+  strokeColor: string;
   strokeWidth: number;
-  shapeType: string;    // "rect", "ellipse", "roundRect", "triangle", "line", ...
-  cornerRadius?: number; // px, для roundRect
-  rotation?: number;    // градусы, по часовой стрелке
+  shapeType: string;
+  cornerRadius?: number;
+  rotation?: number;
 }
 
 export interface SlideData {
   index: number;
-  width: number;   // ширина слайда в px
+  width: number;
   height: number;
-  background: string; // hex цвет фона, например "1F1F1F"
+  background: string;
   elements: (TextElement | ImageElement | RectElement)[];
 }
 
-// Сообщения между UI и plugin sandbox
 export type PluginMessage =
-  | { type: "import-pptx"; slides: SlideData[] }
-  | { type: "cancel" }
-  | { type: "progress"; message: string };
+    | { type: "import-pptx"; slides: SlideData[] }
+    | { type: "cancel" }
+    | { type: "progress"; message: string };

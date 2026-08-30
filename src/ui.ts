@@ -7,8 +7,11 @@ const dropZone = document.getElementById("drop-zone") as HTMLDivElement;
 const browseLink = document.getElementById("browse-link") as HTMLElement;
 const progressWrap = document.getElementById("progress-wrap") as HTMLDivElement;
 const progressFill = document.getElementById("progress-fill") as HTMLDivElement;
+const logPanel = document.getElementById("log-panel") as HTMLDivElement;
+const logList = document.getElementById("log-list") as HTMLUListElement;
 
 let selectedFile: File | null = null;
+const logs: { level: string; message: string; slideIndex?: number }[] = [];
 
 const showProgress = () => {
   progressWrap.classList.add("visible");
@@ -79,6 +82,24 @@ const waitForAck = (): Promise<void> => {
   });
 };
 
+// Отображает накопленные логи в DOM
+const showLogs = () => {
+  if (!logPanel || !logList) return;
+  logList.innerHTML = "";
+  if (logs.length === 0) {
+    logPanel.style.display = "none";
+    return;
+  }
+  logs.forEach(log => {
+    const li = document.createElement("li");
+    const slideInfo = log.slideIndex !== undefined ? `Слайд ${log.slideIndex}: ` : "";
+    li.textContent = `${slideInfo}${log.message}`;
+    li.className = log.level; // 'info', 'warning', 'error'
+    logList.appendChild(li);
+  });
+  logPanel.style.display = "block";
+};
+
 importBtn.addEventListener("click", async () => {
   if (!selectedFile) return;
 
@@ -86,10 +107,18 @@ importBtn.addEventListener("click", async () => {
   fileInput.disabled = true;
   showProgress();
   setStatus("Открываем файл...");
+  logs.length = 0; // очищаем логи перед новым импортом
+  if (logPanel) logPanel.style.display = "none";
 
   try {
     // Сначала узнаём количество слайдов
-    const slides = await parsePptx(selectedFile, () => {});
+    const slides = await parsePptx(
+        selectedFile,
+        () => {},
+        (level, message, slideIndex) => {
+          logs.push({ level, message, slideIndex });
+        }
+    );
     const total = slides.length;
 
     // Сообщаем plugin sandbox сколько будет слайдов
@@ -131,6 +160,8 @@ importBtn.addEventListener("click", async () => {
     setStatus(`Ошибка: ${(err as Error).message}`, "error");
     importBtn.disabled = false;
     fileInput.disabled = false;
+    // Показываем логи даже при ошибке
+    showLogs();
   }
 });
 
@@ -139,6 +170,13 @@ window.onmessage = (event) => {
   const msg = event.data?.pluginMessage;
   if (!msg) return;
 
+  if (msg.type === "log") {
+    logs.push({
+      level: msg.level,
+      message: msg.message,
+      slideIndex: msg.slideIndex,
+    });
+  }
   if (msg.type === "done") {
     setProgress(100);
     setTimeout(() => {
@@ -146,6 +184,7 @@ window.onmessage = (event) => {
       setStatus(`✅ Готово! Импортировано ${msg.count} слайд(ов)`, "success");
       importBtn.disabled = false;
       fileInput.disabled = false;
+      showLogs(); // показать логи после успешного завершения
     }, 400);
   }
 
@@ -154,5 +193,6 @@ window.onmessage = (event) => {
     setStatus(`Ошибка: ${msg.message}`, "error");
     importBtn.disabled = false;
     fileInput.disabled = false;
+    showLogs(); // показать логи при ошибке
   }
 };
