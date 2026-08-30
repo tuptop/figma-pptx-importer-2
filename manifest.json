@@ -1,5 +1,5 @@
 {
-  "name": "PPTX Importer",
+  "name": "PPTX Importer V1.1",
   "id": "1608850240451064319",
   "api": "1.0.0",
   "main": "dist/code.js",

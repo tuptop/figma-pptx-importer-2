@@ -27,7 +27,6 @@ const findDirectChild = (parent: Element, localName: string): Element | null => 
 };
 
 // Возвращает hex цвет из solidFill или "" если нет заливки / тип не поддерживается
-// Использует findDirectChild чтобы не захватывать noFill/solidFill внутри дочерних тегов (например <a:ln>)
 const parseSolidFill = (container: Element | null, themeColors?: Map<string, string>): string => {
   if (!container) return "";
   if (findDirectChild(container, "noFill")) return "";
@@ -48,7 +47,7 @@ const parseThemeColors = async (zip: JSZip): Promise<Map<string, string>> => {
   if (!themeFile) return map;
   const xml = await themeFile.async("text");
   const doc = new DOMParser().parseFromString(xml, "application/xml");
-  for (const name of ["dk1","lt1","dk2","lt2","acc1","acc2","acc3","acc4","acc5","acc6","hlink","folHlink"]) {
+  for (const name of ["dk1","lt1","dk2","lt2","accent1","accent2","accent3","accent4","accent5","accent6","hlink","folHlink"]) {
     const el = findFirst(doc as unknown as Element, name);
     if (!el) continue;
     const srgbClr = findFirst(el, "srgbClr");
@@ -87,7 +86,64 @@ const findFirst = (parent: Element | Document, localName: string): Element | nul
   return null;
 };
 
-const parseTextRun = (rNode: Element, defaultFontSize: number): TextRun => {
+// Нормализация имени шрифта: удаляем скобки и лишние пробелы
+const normalizeFontFamily = (name: string): string => {
+  return name.replace(/\s*\(.*?\)\s*/g, '').trim();
+};
+
+// Разбирает строку шрифта на family и style (если style в конце через пробел/дефис)
+const parseFontName = (typeface: string): { family: string; style?: string } => {
+  const clean = normalizeFontFamily(typeface);
+  const knownStyles = [
+    'Regular', 'Bold', 'Italic', 'BoldItalic',
+    'DemiBold', 'Demibold', 'Light', 'Medium', 'Black', 'Thin',
+    'ExtraBold', 'ExtraLight', 'SemiBold', 'Semibold', 'Trl'
+  ];
+  const parts = clean.split(/[\s-]+/);
+  if (parts.length > 1) {
+    const last = parts[parts.length - 1];
+    if (knownStyles.some(s => s.toLowerCase() === last.toLowerCase())) {
+      return { family: parts.slice(0, -1).join(' '), style: last };
+    }
+  }
+  return { family: clean };
+};
+
+// Извлекает цвет текста из solidFill (учитывает schemeClr и алиасы)
+const parseFontColor = (
+    rPr: Element | null,
+    themeColors: Map<string, string>,
+    defaultColor?: string
+): string => {
+  if (!rPr) return defaultColor || "000000";
+  const solidFill = findFirst(rPr, "solidFill");
+  if (!solidFill) return defaultColor || "000000";
+  const srgbClr = findFirst(solidFill, "srgbClr");
+  if (srgbClr) return parseColor(srgbClr);
+  const schemeClr = findFirst(solidFill, "schemeClr");
+  if (schemeClr) {
+    const val = schemeClr.getAttribute("val") || "";
+    // Алиасы schemeClr
+    const schemeMap: Record<string, string> = {
+      bg1: "lt1",
+      tx1: "dk1",
+      bg2: "lt2",
+      tx2: "dk2",
+    };
+    const mappedVal = schemeMap[val] || val;
+    return themeColors.get(mappedVal) || defaultColor || "000000";
+  }
+  return defaultColor || "000000";
+};
+
+const parseTextRun = (
+    rNode: Element,
+    defaultFontSize: number,
+    defaultFontFamily: string | undefined,
+    defaultFontStyle: string | undefined,
+    defaultFontColor: string | undefined,
+    themeColors: Map<string, string>
+): TextRun => {
   const rPr = findFirst(rNode, "rPr");
   const tNode = findFirst(rNode, "t");
 
@@ -96,9 +152,51 @@ const parseTextRun = (rNode: Element, defaultFontSize: number): TextRun => {
   const szAttr = rPr?.getAttribute("sz");
   const fontSize = szAttr ? parseInt(szAttr) / 100 : defaultFontSize;
 
-  const solidFill = rPr ? findFirst(rPr, "solidFill") : null;
-  const srgbClr = solidFill ? findFirst(solidFill, "srgbClr") : null;
-  const fontColor = parseColor(srgbClr);
+  const fontColor = parseFontColor(rPr, themeColors, defaultFontColor);
+
+  // Извлечение шрифта и стиля
+  let fontFamily: string | undefined;
+  let fontStyle: string | undefined;
+  const latinNode = rPr ? findFirst(rPr, "latin") : null;
+  if (latinNode) {
+    const typeface = latinNode.getAttribute("typeface");
+    if (typeface) {
+      const parsed = parseFontName(typeface);
+      fontFamily = parsed.family;
+      fontStyle = parsed.style;
+      console.log(`[parser] Найден шрифт в run: ${typeface} -> family=${fontFamily}, style=${fontStyle || 'не определён'}`);
+    }
+  }
+
+  // Если шрифт не найден, используем переданные default
+  if (!fontFamily && defaultFontFamily) {
+    fontFamily = defaultFontFamily;
+    fontStyle = defaultFontStyle;
+  }
+
+  // Подчёркивание
+  const uAttr = rPr?.getAttribute("u");
+  const underline = uAttr !== null && uAttr !== "none" && uAttr !== "sng";
+
+  // Зачёркивание
+  const strikeAttr = rPr?.getAttribute("strike");
+  const strikethrough = strikeAttr !== null && strikeAttr !== "no" && strikeAttr !== "0";
+
+  // Регистр (cap)
+  const capAttr = rPr?.getAttribute("cap");
+  let textCase: TextRun["textCase"];
+  if (capAttr === "all") textCase = "UPPER";
+  else if (capAttr === "small") textCase = "SMALL_CAPS";
+
+  // Межбуквенный интервал (spc) – значение в 1/100 пункта
+  let letterSpacing: number | undefined;
+  const spcAttr = rPr?.getAttribute("spc");
+  if (spcAttr) {
+    const val = parseInt(spcAttr);
+    if (!isNaN(val)) {
+      letterSpacing = val * 96 / 72 / 100;
+    }
+  }
 
   return {
     text: tNode?.textContent || "",
@@ -106,14 +204,25 @@ const parseTextRun = (rNode: Element, defaultFontSize: number): TextRun => {
     fontColor,
     bold,
     italic,
+    fontFamily,
+    fontStyle,
+    underline,
+    strikethrough,
+    letterSpacing,
+    textCase,
   };
 };
 
-const parseParagraphs = (txBody: Element): TextParagraph[] => {
+const parseParagraphs = (
+    txBody: Element,
+    defaultFontSize: number,
+    defaultFontFamily: string | undefined,
+    defaultFontStyle: string | undefined,
+    defaultFontColor: string | undefined,
+    themeColors: Map<string, string>
+): TextParagraph[] => {
   const paragraphs: TextParagraph[] = [];
 
-  // Берём только прямые <a:p> дочерние элементы txBody — не ищем вглубь,
-  // чтобы не захватить параграфы из вложенных таблиц и т.п.
   const pNodes: Element[] = [];
   for (let i = 0; i < txBody.childNodes.length; i++) {
     const child = txBody.childNodes[i] as Element;
@@ -121,51 +230,231 @@ const parseParagraphs = (txBody: Element): TextParagraph[] => {
     if (local === "p") pNodes.push(child);
   }
 
+  // Читаем lstStyle из txBody, если есть
+  const lstStyle = findFirst(txBody, "lstStyle");
+  let listDefaultFontSize: number | undefined;
+  let listDefaultFontFamily: string | undefined;
+  let listDefaultFontStyle: string | undefined;
+  let listDefaultFontColor: string | undefined;
+
+  if (lstStyle) {
+    const lvl1pPr = findDirectChild(lstStyle, "lvl1pPr");
+    if (lvl1pPr) {
+      const lvlDefRPr = findFirst(lvl1pPr, "defRPr");
+      if (lvlDefRPr) {
+        const lvlSz = lvlDefRPr.getAttribute("sz");
+        if (lvlSz) {
+          listDefaultFontSize = parseInt(lvlSz) / 100;
+        }
+        const lvlLatin = findFirst(lvlDefRPr, "latin");
+        if (lvlLatin) {
+          const typeface = lvlLatin.getAttribute("typeface");
+          if (typeface) {
+            const parsed = parseFontName(typeface);
+            listDefaultFontFamily = parsed.family;
+            listDefaultFontStyle = parsed.style;
+          }
+        }
+        listDefaultFontColor = parseFontColor(lvlDefRPr, themeColors, defaultFontColor);
+      }
+    }
+  }
+
+  // Используем переданные default если нет из lstStyle
+  const effectiveDefaultFontSize = listDefaultFontSize ?? defaultFontSize;
+  const effectiveDefaultFontFamily = listDefaultFontFamily ?? defaultFontFamily;
+  const effectiveDefaultFontStyle = listDefaultFontStyle ?? defaultFontStyle;
+  const effectiveDefaultFontColor = listDefaultFontColor ?? defaultFontColor ?? "000000";
+
   for (const pNode of pNodes) {
     const pPr = findFirst(pNode, "pPr");
     const align = parseAlign(pPr?.getAttribute("algn") || null);
 
-    const defRPr = findFirst(pNode, "defRPr");
-    const defSz = defRPr?.getAttribute("sz");
-    const defaultFontSize = defSz ? parseInt(defSz) / 100 : 18;
+    // --- Отступы и интервалы ---
+    const marLAttr = pPr?.getAttribute("marL");
+    const indentAttr = pPr?.getAttribute("indent");
+    const leftIndent = marLAttr ? emuToPx(parseInt(marLAttr)) : undefined;
+    const indent = indentAttr ? emuToPx(parseInt(indentAttr)) : undefined;
 
-    const runs: TextRun[] = [];
-
-    // Ищем <a:r> на ЛЮБОЙ глубине внутри параграфа.
-    // Это нужно для PPTX с track-changes (<a:ins>, <a:del>),
-    // где <a:r> является внучатым элементом <a:p>.
-    const rNodes = findAll(pNode, "r");
-    for (const rNode of rNodes) {
-      const run = parseTextRun(rNode, defaultFontSize);
-      if (run.text) runs.push(run);
+    let spacingBefore: number | undefined;
+    let spacingAfter: number | undefined;
+    const spcBef = pPr ? findFirst(pPr, "spcBef") : null;
+    if (spcBef) {
+      const spcPts = findFirst(spcBef, "spcPts");
+      if (spcPts) {
+        const val = parseInt(spcPts.getAttribute("val") || "0");
+        if (!isNaN(val) && val > 0) spacingBefore = val * 96 / 72 / 100;
+      }
+    }
+    const spcAft = pPr ? findFirst(pPr, "spcAft") : null;
+    if (spcAft) {
+      const spcPts = findFirst(spcAft, "spcPts");
+      if (spcPts) {
+        const val = parseInt(spcPts.getAttribute("val") || "0");
+        if (!isNaN(val) && val > 0) spacingAfter = val * 96 / 72 / 100;
+      }
     }
 
-    // <a:fld> — поля (номер слайда и т.п.): у них <a:t> без промежуточного <a:r>
-    for (let i = 0; i < pNode.childNodes.length; i++) {
-      const child = pNode.childNodes[i] as Element;
-      const local = child.localName || (child.nodeName || "").replace(/^.*:/, "");
-      if (local === "fld") {
-        const t = findFirst(child, "t");
-        if (t?.textContent) {
-          runs.push({
-            text: t.textContent,
-            fontSize: defaultFontSize,
-            fontColor: "000000",
-            bold: false,
-            italic: false,
-          });
+    // Межстрочный интервал
+    let lineHeight: number | undefined;
+    let lineHeightUnit: "PIXELS" | "PERCENT" = "PIXELS";
+    const lnSpc = pPr ? findFirst(pPr, "lnSpc") : null;
+    if (lnSpc) {
+      const spcPts = findFirst(lnSpc, "spcPts");
+      if (spcPts) {
+        const val = parseInt(spcPts.getAttribute("val") || "0");
+        if (!isNaN(val) && val > 0) {
+          lineHeight = val * 96 / 72 / 100;
+          lineHeightUnit = "PIXELS";
+          console.log(`[parser] Межстрочный интервал (pt): ${lineHeight}px`);
+        }
+      } else {
+        const spcPct = findFirst(lnSpc, "spcPct");
+        if (spcPct) {
+          const val = parseInt(spcPct.getAttribute("val") || "0");
+          if (!isNaN(val) && val > 0) {
+            lineHeight = val / 1000;
+            lineHeightUnit = "PERCENT";
+            console.log(`[parser] Межстрочный интервал (%): ${lineHeight}%`);
+          }
         }
       }
     }
 
-    paragraphs.push({ runs, align });
+    // Параметры по умолчанию для runs из defRPr
+    const defRPr = findFirst(pNode, "defRPr");
+    let paragraphDefaultFontSize = effectiveDefaultFontSize;
+    let paragraphDefaultFontFamily = effectiveDefaultFontFamily;
+    let paragraphDefaultFontStyle = effectiveDefaultFontStyle;
+    let paragraphDefaultFontColor = effectiveDefaultFontColor;
+
+    if (defRPr) {
+      const defSz = defRPr.getAttribute("sz");
+      if (defSz) paragraphDefaultFontSize = parseInt(defSz) / 100;
+      const defLatin = findFirst(defRPr, "latin");
+      if (defLatin) {
+        const typeface = defLatin.getAttribute("typeface");
+        if (typeface) {
+          const parsed = parseFontName(typeface);
+          paragraphDefaultFontFamily = parsed.family;
+          paragraphDefaultFontStyle = parsed.style;
+        }
+      }
+      paragraphDefaultFontColor = parseFontColor(defRPr, themeColors, paragraphDefaultFontColor);
+    }
+
+    let defaultLetterSpacing: number | undefined;
+    const defSpc = defRPr?.getAttribute("spc");
+    if (defSpc) {
+      const val = parseInt(defSpc);
+      if (!isNaN(val)) defaultLetterSpacing = val * 96 / 72 / 100;
+    }
+
+    let defaultTextCase: TextRun["textCase"];
+    const defCap = defRPr?.getAttribute("cap");
+    if (defCap === "all") defaultTextCase = "UPPER";
+    else if (defCap === "small") defaultTextCase = "SMALL_CAPS";
+
+    const runs: TextRun[] = [];
+    let paraText = "";
+
+    // Обходим дочерние узлы pNode в порядке следования
+    for (let i = 0; i < pNode.childNodes.length; i++) {
+      const child = pNode.childNodes[i] as Element;
+      const local = child.localName || (child.nodeName || "").replace(/^.*:/, "");
+
+      if (local === "r") {
+        const run = parseTextRun(
+            child,
+            paragraphDefaultFontSize,
+            paragraphDefaultFontFamily,
+            paragraphDefaultFontStyle,
+            paragraphDefaultFontColor,
+            themeColors
+        );
+        if (run.letterSpacing === undefined && defaultLetterSpacing !== undefined) {
+          run.letterSpacing = defaultLetterSpacing;
+        }
+        if (run.textCase === undefined && defaultTextCase !== undefined) {
+          run.textCase = defaultTextCase;
+        }
+        if (run.text) {
+          runs.push(run);
+          paraText += run.text;
+        }
+      } else if (local === "br") {
+        runs.push({
+          text: "\n",
+          fontSize: paragraphDefaultFontSize,
+          fontColor: paragraphDefaultFontColor,
+          bold: false,
+          italic: false,
+          fontFamily: paragraphDefaultFontFamily,
+          fontStyle: paragraphDefaultFontStyle,
+          underline: false,
+          strikethrough: false,
+          letterSpacing: defaultLetterSpacing,
+          textCase: defaultTextCase,
+        });
+        paraText += "\n";
+      } else if (local === "fld") {
+        const t = findFirst(child, "t");
+        if (t?.textContent) {
+          runs.push({
+            text: t.textContent,
+            fontSize: paragraphDefaultFontSize,
+            fontColor: paragraphDefaultFontColor,
+            bold: false,
+            italic: false,
+            fontFamily: paragraphDefaultFontFamily,
+            fontStyle: paragraphDefaultFontStyle,
+            letterSpacing: defaultLetterSpacing,
+            textCase: defaultTextCase,
+          });
+          paraText += t.textContent;
+        }
+      }
+    }
+
+    // Если текст пустой, но есть rawText
+    if (!paraText.trim()) {
+      const rawText = (pNode.textContent || "").trim();
+      if (rawText) {
+        runs.push({
+          text: rawText,
+          fontSize: paragraphDefaultFontSize,
+          fontColor: paragraphDefaultFontColor,
+          bold: false,
+          italic: false,
+          fontFamily: paragraphDefaultFontFamily,
+          fontStyle: paragraphDefaultFontStyle,
+          letterSpacing: defaultLetterSpacing,
+          textCase: defaultTextCase,
+        });
+        paraText = rawText;
+      }
+    }
+
+    paragraphs.push({
+      runs,
+      align,
+      lineHeight,
+      lineHeightUnit,
+      leftIndent,
+      indent,
+      spacingBefore,
+      spacingAfter,
+    });
   }
 
   return paragraphs;
 };
 
-// Возвращает массив: всегда RectElement (фон фигуры) + опционально TextElement (текст поверх)
-const parseShape = (sp: Element, themeColors: Map<string, string>): (TextElement | RectElement)[] => {
+const parseShape = (
+    sp: Element,
+    themeColors: Map<string, string>,
+    defaultStyles: Map<string, { fontSize?: number; fontFamily?: string; fontStyle?: string; fontColor?: string }>
+): (TextElement | RectElement)[] => {
   const xfrm = findFirst(sp, "xfrm");
   if (!xfrm) return [];
 
@@ -178,7 +467,6 @@ const parseShape = (sp: Element, themeColors: Map<string, string>): (TextElement
   const width = emuToPx(parseInt(ext.getAttribute("cx") || "0"));
   const height = emuToPx(parseInt(ext.getAttribute("cy") || "0"));
 
-  // Визуальные свойства фигуры
   const spPr = findFirst(sp, "spPr");
   const prstGeom = spPr ? findFirst(spPr, "prstGeom") : null;
   const shapeType = prstGeom?.getAttribute("prst") || "rect";
@@ -211,21 +499,53 @@ const parseShape = (sp: Element, themeColors: Map<string, string>): (TextElement
 
   const results: (TextElement | RectElement)[] = [];
 
-  // Всегда добавляем фоновую фигуру
   results.push({ type: "rect", x, y, width, height, fillColor, strokeColor, strokeWidth, shapeType, cornerRadius, rotation } as RectElement);
 
-  // Если есть txBody с текстом — добавляем TextElement поверх
+  // Ищем default style по placeholder
+  const ph = findFirst(sp, "ph");
+  let defaultFontSize = 18;
+  let defaultFontFamily: string | undefined;
+  let defaultFontStyle: string | undefined;
+  let defaultFontColor: string | undefined;
+  if (ph) {
+    const type = ph.getAttribute("type");
+    const idx = ph.getAttribute("idx");
+    const key = `${type}-${idx}`;
+    const ds = defaultStyles.get(key);
+    if (ds) {
+      defaultFontSize = ds.fontSize ?? 18;
+      defaultFontFamily = ds.fontFamily;
+      defaultFontStyle = ds.fontStyle;
+      defaultFontColor = ds.fontColor;
+    }
+  }
+
   const txBody = findFirst(sp, "txBody");
   if (txBody) {
-    let paragraphs = parseParagraphs(txBody);
+    let paragraphs = parseParagraphs(
+        txBody,
+        defaultFontSize,
+        defaultFontFamily,
+        defaultFontStyle,
+        defaultFontColor,
+        themeColors
+    );
     let content = paragraphs
-      .map((p) => p.runs.map((r) => r.text).join(""))
-      .join("\n");
+        .map((p) => p.runs.map((r) => r.text).join(""))
+        .join("\n");
 
     const rawText = (txBody.textContent || "").trim();
     if (!content.trim() && rawText) {
       paragraphs = [{
-        runs: [{ text: rawText, fontSize: 18, fontColor: "000000", bold: false, italic: false }],
+        runs: [{
+          text: rawText,
+          fontSize: defaultFontSize,
+          fontColor: defaultFontColor || "000000",
+          bold: false,
+          italic: false,
+          fontFamily: defaultFontFamily,
+          fontStyle: defaultFontStyle,
+        }],
         align: "LEFT",
       }];
       content = rawText;
@@ -235,24 +555,39 @@ const parseShape = (sp: Element, themeColors: Map<string, string>): (TextElement
       const allRuns: TextRun[] = [];
       paragraphs.forEach((p) => p.runs.forEach((r) => allRuns.push(r)));
       const firstRun = allRuns[0];
-      results.push({
+      const textEl: TextElement = {
         type: "text",
         x, y, width, height,
         content,
         paragraphs,
-        fontSize: firstRun?.fontSize || 18,
-        fontColor: firstRun?.fontColor || "000000",
+        fontSize: firstRun?.fontSize || defaultFontSize,
+        fontColor: firstRun?.fontColor || defaultFontColor || "000000",
         bold: firstRun?.bold || false,
         italic: firstRun?.italic || false,
         align: paragraphs[0]?.align || "LEFT",
-      } as TextElement);
+        fontFamily: firstRun?.fontFamily || defaultFontFamily,
+        underline: firstRun?.underline,
+        strikethrough: firstRun?.strikethrough,
+        letterSpacing: firstRun?.letterSpacing,
+        lineHeight: paragraphs[0]?.lineHeight,
+        textCase: firstRun?.textCase,
+      };
+      console.log("[parser] Создан TextElement: ", {
+        fontFamily: textEl.fontFamily,
+        fontSize: textEl.fontSize,
+        color: textEl.fontColor,
+        bold: textEl.bold,
+        italic: textEl.italic,
+        paragraphsCount: paragraphs.length,
+        runsCount: allRuns.length,
+      });
+      results.push(textEl);
     }
   }
 
   return results;
 };
 
-// Парсит коннекторы <p:cxnSp>
 const parseCxnSp = (cxn: Element, themeColors: Map<string, string>): RectElement | null => {
   const xfrm = findFirst(cxn, "xfrm");
   if (!xfrm) return null;
@@ -278,7 +613,6 @@ const parseCxnSp = (cxn: Element, themeColors: Map<string, string>): RectElement
   const wAttr = ln?.getAttribute("w");
   const strokeWidth = wAttr ? emuToPx(parseInt(wAttr)) : 1;
 
-  // Цвет линии из spStyle.lnRef если нет явного
   if (!strokeColor) {
     const spStyle = findFirst(cxn, "style");
     const lnRef = spStyle ? findFirst(spStyle, "lnRef") : null;
@@ -293,9 +627,11 @@ const parseCxnSp = (cxn: Element, themeColors: Map<string, string>): RectElement
 };
 
 const parsePic = async (
-  pic: Element,
-  zip: JSZip,
-  relsMap: Map<string, string>
+    pic: Element,
+    zip: JSZip,
+    relsMap: Map<string, string>,
+    onLog?: (level: "info" | "warning" | "error", message: string, slideIndex?: number) => void,
+    slideIndex?: number
 ): Promise<ImageElement | null> => {
   const xfrm = findFirst(pic, "xfrm");
   if (!xfrm) return null;
@@ -312,10 +648,9 @@ const parsePic = async (
   const blip = findFirst(pic, "blip");
   if (!blip) return null;
 
-  // r:embed может быть в разных форматах
   const rId = blip.getAttribute("r:embed")
-    || blip.getAttribute("embed")
-    || blip.getAttributeNS("http://schemas.openxmlformats.org/officeDocument/2006/relationships", "embed");
+      || blip.getAttribute("embed")
+      || blip.getAttributeNS("http://schemas.openxmlformats.org/officeDocument/2006/relationships", "embed");
 
   if (!rId) return null;
 
@@ -327,35 +662,46 @@ const parsePic = async (
 
   const data = await imageFile.async("uint8array");
   const extName = imagePath.split(".").pop()?.toLowerCase() || "png";
+
+  // Проверка поддерживаемых форматов
+  const supportedTypes = ['png', 'jpg', 'jpeg', 'gif', 'webp'];
+  if (!supportedTypes.includes(extName)) {
+    const message = `Пропущено изображение с неподдерживаемым форматом: ${extName}`;
+    console.warn(`[parser] ${message}`);
+    onLog?.("warning", message, slideIndex);
+    return null;
+  }
+
   const mimeType = extName === "jpg" || extName === "jpeg" ? "image/jpeg" : `image/${extName}`;
 
   return { type: "image", x, y, width, height, data, mimeType };
 };
 
-const parseRels = async (zip: JSZip, slideIndex: number): Promise<Map<string, string>> => {
+const parseRels = async (zip: JSZip, slideIndex: number): Promise<{ map: Map<string, string>; layoutPath?: string }> => {
   const relsPath = `ppt/slides/_rels/slide${slideIndex}.xml.rels`;
   const relsFile = zip.file(relsPath);
   const map = new Map<string, string>();
-  if (!relsFile) return map;
-
+  let layoutPath: string | undefined;
+  if (!relsFile) return { map };
   const xml = await relsFile.async("text");
-  const parser = new DOMParser();
-  const doc = parser.parseFromString(xml, "application/xml");
-
+  const doc = new DOMParser().parseFromString(xml, "application/xml");
   const rels = doc.getElementsByTagName("Relationship");
   for (let i = 0; i < rels.length; i++) {
     const rel = rels[i];
     const id = rel.getAttribute("Id") || "";
     const target = rel.getAttribute("Target") || "";
+    const type = rel.getAttribute("Type") || "";
     const fullPath = target.startsWith("/")
-      ? target.slice(1)
-      : `ppt/slides/${target}`.replace(/\/[^/]+\/\.\.\//g, "/");
+        ? target.slice(1)
+        : `ppt/slides/${target}`.replace(/\/[^/]+\/\.\.\//g, "/");
     map.set(id, fullPath);
+    if (type.includes("slideLayout")) {
+      layoutPath = fullPath;
+    }
   }
-  return map;
+  return { map, layoutPath };
 };
 
-// Парсит цвет фона слайда (только solidFill → srgbClr, остальное → белый)
 const parseSlideBackground = (doc: Document): string => {
   const bgPr = findFirst(doc as unknown as Element, "bgPr");
   if (bgPr) {
@@ -379,9 +725,60 @@ const parseSlideDimensions = async (zip: JSZip): Promise<{ width: number; height
   };
 };
 
+const parseDefaultTextStyles = async (
+    zip: JSZip,
+    layoutPath?: string,
+    masterPath?: string,
+    themeColors?: Map<string, string>
+): Promise<Map<string, { fontSize?: number; fontFamily?: string; fontStyle?: string; fontColor?: string }>> => {
+  const styles = new Map<string, { fontSize?: number; fontFamily?: string; fontStyle?: string; fontColor?: string }>();
+
+  const extractStylesFromFile = async (filePath: string) => {
+    const file = zip.file(filePath);
+    if (!file) return;
+    const xml = await file.async("text");
+    const doc = new DOMParser().parseFromString(xml, "application/xml");
+    const spNodes = findAll(doc as unknown as Element, "sp");
+    for (const sp of spNodes) {
+      const ph = findFirst(sp, "ph");
+      const idx = ph?.getAttribute("idx");
+      const type = ph?.getAttribute("type");
+      const key = `${type}-${idx}`;
+      const txBody = findFirst(sp, "txBody");
+      if (txBody) {
+        const lstStyle = findFirst(txBody, "lstStyle");
+        if (lstStyle) {
+          const lvl1pPr = findDirectChild(lstStyle, "lvl1pPr");
+          const defRPr = lvl1pPr ? findFirst(lvl1pPr, "defRPr") : null;
+          if (defRPr) {
+            const sz = defRPr.getAttribute("sz");
+            const latin = findFirst(defRPr, "latin");
+            const typeface = latin?.getAttribute("typeface");
+            const fontColor = parseFontColor(defRPr, themeColors || new Map());
+            if (sz || typeface || fontColor !== "000000") {
+              const parsed = typeface ? parseFontName(typeface) : undefined;
+              styles.set(key, {
+                fontSize: sz ? parseInt(sz) / 100 : undefined,
+                fontFamily: parsed?.family,
+                fontStyle: parsed?.style,
+                fontColor: fontColor !== "000000" ? fontColor : undefined,
+              });
+            }
+          }
+        }
+      }
+    }
+  };
+
+  if (layoutPath) await extractStylesFromFile(layoutPath);
+  if (masterPath) await extractStylesFromFile(masterPath);
+  return styles;
+};
+
 export const parsePptx = async (
-  file: File,
-  onProgress: (msg: string) => void
+    file: File,
+    onProgress: (msg: string) => void,
+    onLog?: (level: "info" | "warning" | "error", message: string, slideIndex?: number) => void
 ): Promise<SlideData[]> => {
   onProgress("Распаковка файла...");
   const zip = await JSZip.loadAsync(file);
@@ -390,7 +787,7 @@ export const parsePptx = async (
   const { width: slideWidth, height: slideHeight } = await parseSlideDimensions(zip);
 
   const slideFiles = Object.keys(zip.files).filter((name) =>
-    /^ppt\/slides\/slide\d+\.xml$/.test(name)
+      /^ppt\/slides\/slide\d+\.xml$/.test(name)
   );
   slideFiles.sort((a, b) => {
     const numA = parseInt(a.match(/\d+/)?.[0] || "0");
@@ -411,26 +808,49 @@ export const parsePptx = async (
     const xml = await slideFile.async("text");
     const parser = new DOMParser();
     const doc = parser.parseFromString(xml, "application/xml");
-    const relsMap = await parseRels(zip, slideIndex);
+    const rels = await parseRels(zip, slideIndex);
+    const relsMap = rels.map;
+    const layoutPath = rels.layoutPath;
+
+    // Предполагаем мастер-файл, обычно slideMaster1.xml
+    const masterPath = "ppt/slideMasters/slideMaster1.xml";
+
+    // Получаем default стили из layout/master
+    const defaultStyles = await parseDefaultTextStyles(zip, layoutPath, masterPath, themeColors);
+
     const elements: SlideData["elements"] = [];
 
-    // Фигуры и текст — ищем все <p:sp>
-    const spNodes = findAll(doc as unknown as Element, "sp");
-    for (const sp of spNodes) {
-      const els = parseShape(sp, themeColors);
-      for (const el of els) elements.push(el);
+    // Рекурсивно обходим все sp в spTree (включая группы)
+    const collectShapes = (parent: Element) => {
+      const spNodes = findAll(parent, "sp");
+      for (const sp of spNodes) {
+        const els = parseShape(sp, themeColors, defaultStyles);
+        for (const el of els) elements.push(el);
+      }
+      // Рекурсивно заходим в группы
+      const grpNodes = findAll(parent, "grpSp");
+      for (const grp of grpNodes) {
+        collectShapes(grp);
+      }
+    };
+
+    const spTree = findFirst(doc as unknown as Element, "spTree");
+    if (spTree) {
+      collectShapes(spTree);
+    } else {
+      // fallback: ищем по всему документу
+      collectShapes(doc as unknown as Element);
     }
 
-    // Коннекторы — <p:cxnSp>
+    // Коннекторы и изображения обрабатываем как раньше
     const cxnNodes = findAll(doc as unknown as Element, "cxnSp");
     for (const cxn of cxnNodes) {
       const el = parseCxnSp(cxn, themeColors);
       if (el) elements.push(el);
     }
 
-    // Изображения — <p:pic>
     const picNodes = findAll(doc as unknown as Element, "pic");
-    const imagePromises = picNodes.map((pic) => parsePic(pic, zip, relsMap));
+    const imagePromises = picNodes.map((pic) => parsePic(pic, zip, relsMap, onLog, slideIndex));
     const images = await Promise.all(imagePromises);
     images.forEach((img) => img && elements.push(img));
 

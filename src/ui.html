@@ -1,125 +1,179 @@
 <!DOCTYPE html>
 <html lang="ru">
-  <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>PPTX Importer</title>
-    <style>
-      * { box-sizing: border-box; margin: 0; padding: 0; }
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>PPTX Importer</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
 
-      body {
-        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-        font-size: 13px;
-        color: #333;
-        background: #fff;
-        padding: 16px;
-      }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      font-size: 13px;
+      color: #333;
+      background: #fff;
+      padding: 16px;
+    }
 
-      h2 {
-        font-size: 15px;
-        font-weight: 600;
-        margin-bottom: 12px;
-        color: #111;
-      }
+    h2 {
+      font-size: 15px;
+      font-weight: 600;
+      margin-bottom: 12px;
+      color: #111;
+    }
 
-      .drop-zone {
-        border: 2px dashed #d0d0d0;
-        border-radius: 8px;
-        padding: 24px 16px;
-        text-align: center;
-        cursor: pointer;
-        transition: border-color 0.2s, background 0.2s;
-        margin-bottom: 12px;
-      }
-      .drop-zone:hover, .drop-zone.drag-over {
-        border-color: #7c5ff3;
-        background: #f5f2ff;
-      }
-      .drop-zone__icon { font-size: 28px; margin-bottom: 8px; }
-      .drop-zone__label { color: #666; font-size: 13px; line-height: 1.5; }
-      .drop-zone__label strong { color: #7c5ff3; cursor: pointer; }
+    .drop-zone {
+      border: 2px dashed #d0d0d0;
+      border-radius: 8px;
+      padding: 24px 16px;
+      text-align: center;
+      cursor: pointer;
+      transition: border-color 0.2s, background 0.2s;
+      margin-bottom: 12px;
+    }
+    .drop-zone:hover, .drop-zone.drag-over {
+      border-color: #7c5ff3;
+      background: #f5f2ff;
+    }
+    .drop-zone__icon { font-size: 28px; margin-bottom: 8px; }
+    .drop-zone__label { color: #666; font-size: 13px; line-height: 1.5; }
+    .drop-zone__label strong { color: #7c5ff3; cursor: pointer; }
 
-      input[type="file"] { display: none; }
+    input[type="file"] { display: none; }
 
-      #import-btn {
-        width: 100%;
-        padding: 9px 0;
-        background: #7c5ff3;
-        color: #fff;
-        border: none;
-        border-radius: 6px;
-        font-size: 13px;
-        font-weight: 500;
-        cursor: pointer;
-        transition: background 0.2s;
-      }
-      #import-btn:hover:not(:disabled) { background: #6a4de0; }
-      #import-btn:disabled { background: #c4b8f8; cursor: not-allowed; }
+    #import-btn {
+      width: 100%;
+      padding: 9px 0;
+      background: #7c5ff3;
+      color: #fff;
+      border: none;
+      border-radius: 6px;
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background 0.2s;
+    }
+    #import-btn:hover:not(:disabled) { background: #6a4de0; }
+    #import-btn:disabled { background: #c4b8f8; cursor: not-allowed; }
 
-      /* Прогресс-бар */
-      .progress-wrap {
-        margin-top: 12px;
-        display: none;
-      }
-      .progress-wrap.visible {
-        display: block;
-      }
-      .progress-bar-track {
-        width: 100%;
-        height: 6px;
-        background: #ede9fd;
-        border-radius: 99px;
-        overflow: hidden;
-      }
-      .progress-bar-fill {
-        height: 100%;
-        width: 0%;
-        background: #7c5ff3;
-        border-radius: 99px;
-        transition: width 0.3s ease;
-      }
-      .progress-bar-fill.indeterminate {
-        width: 40%;
-        animation: slide 1.2s ease-in-out infinite;
-      }
-      @keyframes slide {
-        0%   { transform: translateX(-100%); }
-        100% { transform: translateX(350%); }
-      }
+    /* Прогресс-бар */
+    .progress-wrap {
+      margin-top: 12px;
+      display: none;
+    }
+    .progress-wrap.visible {
+      display: block;
+    }
+    .progress-bar-track {
+      width: 100%;
+      height: 6px;
+      background: #ede9fd;
+      border-radius: 99px;
+      overflow: hidden;
+    }
+    .progress-bar-fill {
+      height: 100%;
+      width: 0%;
+      background: #7c5ff3;
+      border-radius: 99px;
+      transition: width 0.3s ease;
+    }
+    .progress-bar-fill.indeterminate {
+      width: 40%;
+      animation: slide 1.2s ease-in-out infinite;
+    }
+    @keyframes slide {
+      0%   { transform: translateX(-100%); }
+      100% { transform: translateX(350%); }
+    }
 
-      #status {
-        margin-top: 8px;
-        font-size: 12px;
-        color: #666;
-        min-height: 18px;
-        line-height: 1.4;
-      }
-      #status.error { color: #e53935; }
-      #status.success { color: #2e7d32; }
-    </style>
-  </head>
-  <body>
-    <h2>PPTX → Figma</h2>
+    #status {
+      margin-top: 8px;
+      font-size: 12px;
+      color: #666;
+      min-height: 18px;
+      line-height: 1.4;
+    }
+    #status.error { color: #e53935; }
+    #status.success { color: #2e7d32; }
 
-    <div class="drop-zone" id="drop-zone">
-      <div class="drop-zone__icon">📂</div>
-      <div class="drop-zone__label">
-        Перетащите файл сюда или<br />
-        <strong id="browse-link">выберите с компьютера</strong>
-      </div>
-    </div>
+    /* Панель сообщений */
+    #log-panel {
+      display: none;
+      margin-top: 12px;
+      background: #fafafa;
+      border: 1px solid #e0e0e0;
+      border-radius: 8px;
+      padding: 12px;
+      max-height: 200px;
+      overflow-y: auto;
+    }
+    #log-panel h3 {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      margin: 0 0 10px 0;
+      font-size: 13px;
+      font-weight: 600;
+      color: #555;
+    }
+    #log-list {
+      list-style: none;
+      padding: 0;
+      margin: 0;
+    }
+    #log-list li {
+      font-size: 12px;
+      line-height: 1.5;
+      padding: 6px 8px;
+      border-radius: 4px;
+      margin-bottom: 4px;
+      background: #ffffff;
+      border: 1px solid #f0f0f0;
+    }
+    #log-list li.error {
+      color: #b71c1c;
+      background: #ffebee;
+      border-color: #ffcdd2;
+    }
+    #log-list li.warning {
+      color: #e65100;
+      background: #fff3e0;
+      border-color: #ffe0b2;
+    }
+    #log-list li.info {
+      color: #424242;
+    }
+  </style>
+</head>
+<body>
+<h2>PPTX → Figma <b>V1.1</b></h2>
 
-    <input type="file" id="file-input" accept=".pptx" />
-    <button id="import-btn" disabled>Импортировать в Figma</button>
+<div class="drop-zone" id="drop-zone">
+  <div class="drop-zone__icon">📂</div>
+  <div class="drop-zone__label">
+    Перетащите файл сюда или<br />
+    <strong id="browse-link">выберите с компьютера</strong>
+  </div>
+</div>
 
-    <div class="progress-wrap" id="progress-wrap">
-      <div class="progress-bar-track">
-        <div class="progress-bar-fill indeterminate" id="progress-fill"></div>
-      </div>
-    </div>
+<input type="file" id="file-input" accept=".pptx" />
+<button id="import-btn" disabled>Импортировать в Figma</button>
 
-    <p id="status"></p>
+<div class="progress-wrap" id="progress-wrap">
+  <div class="progress-bar-track">
+    <div class="progress-bar-fill indeterminate" id="progress-fill"></div>
+  </div>
+</div>
 
-    <script src="ui.js"></script>
-  </body>
+<!-- Панель для сообщений -->
+<div id="log-panel">
+  <h3>⚠️ Сообщения</h3>
+  <ul id="log-list"></ul>
+</div>
+
+<p id="status"></p>
+
+<script src="ui.js"></script>
+</body>
 </html>
