@@ -23,6 +23,7 @@ export interface TextElement extends SlideElement {
   strikethrough?: boolean;
   letterSpacing?: number;
   lineHeight?: number;
+  lineHeightUnit?: "PIXELS" | "PERCENT";
   textCase?: TextCase;
 }
 
@@ -41,6 +42,10 @@ export interface TextParagraph {
   lineHeightUnit?: "PIXELS" | "PERCENT";
   letterSpacing?: number;
   textCase?: TextCase;
+  leftIndent?: number;   // marL
+  indent?: number;       // indent (первая строка)
+  spacingBefore?: number; // spcBef
+  spacingAfter?: number;  // spcAft
 }
 
 export interface TextRun {
@@ -56,6 +61,7 @@ export interface TextRun {
   strikethrough?: boolean;
   letterSpacing?: number;
   lineHeight?: number;
+  lineHeightUnit?: "PIXELS" | "PERCENT";
   textCase?: TextCase;
 }
 

@@ -49,7 +49,6 @@ async function findBestFontMatch(family: string, style: string): Promise<FontNam
   if (sameFamily.length > 0) {
     const regular = sameFamily.find(f => normalizeFontName(f.style) === 'regular');
     if (regular) return regular;
-    // Если нет Regular, берём первый попавшийся
     return sameFamily[0];
   }
 
@@ -73,7 +72,6 @@ async function findBestFontMatch(family: string, style: string): Promise<FontNam
 
 // Загружает шрифт с умным поиском
 async function loadFontWithFallback(family: string, style: string): Promise<FontName | null> {
-  // Сначала пробуем загрузить как есть
   try {
     await figma.loadFontAsync({ family, style: style as FontName['style'] });
     return { family, style: style as FontName['style'] };
@@ -136,6 +134,10 @@ const createTextNode = async (el: TextElement) => {
     lineHeightUnit?: "PIXELS" | "PERCENT";
     letterSpacing?: number;
     textCase?: TextCase;
+    leftIndent?: number;
+    indent?: number;
+    spacingBefore?: number;
+    spacingAfter?: number;
   }> = [];
 
   let currentOffset = 0;
@@ -157,6 +159,10 @@ const createTextNode = async (el: TextElement) => {
       lineHeightUnit: para.lineHeightUnit || 'PIXELS',
       letterSpacing: para.letterSpacing,
       textCase: para.textCase,
+      leftIndent: para.leftIndent,
+      indent: para.indent,
+      spacingBefore: para.spacingBefore,
+      spacingAfter: para.spacingAfter,
     });
 
     let runOffset = currentOffset;
@@ -227,7 +233,6 @@ const createTextNode = async (el: TextElement) => {
   node.textAutoResize = 'NONE';
   node.characters = fullText;
 
-  // Шрифт по умолчанию
   node.fontName = fontMap.get(`${defaultFont.family}-${defaultFont.style}`) || defaultFont;
 
   const baseFontSize = Math.max(el.fontSize || 18, 1);
@@ -255,15 +260,12 @@ const createTextNode = async (el: TextElement) => {
       node.setRangeFontName(start, end, font);
     }
 
-    // Размер шрифта
     const runFontSize = run.fontSize !== undefined ? run.fontSize : baseFontSize;
     node.setRangeFontSize(start, end, Math.max(runFontSize, 1));
 
-    // Цвет текста
     const runColor = run.fontColor || el.fontColor || '000000';
     node.setRangeFills(start, end, [{ type: 'SOLID', color: hexToRgb(runColor) }]);
 
-    // Подчёркивание и зачёркивание
     const underline = run.underline !== undefined ? run.underline : el.underline;
     const strikethrough = run.strikethrough !== undefined ? run.strikethrough : el.strikethrough;
     if (underline || strikethrough) {
@@ -274,13 +276,11 @@ const createTextNode = async (el: TextElement) => {
       node.setRangeTextDecoration(start, end, decoration);
     }
 
-    // Межбуквенный интервал
     const letterSpacing = run.letterSpacing !== undefined ? run.letterSpacing : el.letterSpacing;
     if (letterSpacing !== undefined) {
       node.setRangeLetterSpacing(start, end, { value: letterSpacing, unit: 'PIXELS' });
     }
 
-    // Межстрочный интервал
     const paragraph = paragraphs.find(p => p.runs?.includes(run));
     const paraLineHeight = paragraph?.lineHeight;
     const paraLineHeightUnit = paragraph?.lineHeightUnit || 'PIXELS';
@@ -289,10 +289,26 @@ const createTextNode = async (el: TextElement) => {
       node.setRangeLineHeight(start, end, { value: lineHeight, unit: paraLineHeightUnit });
     }
 
-    // Регистр текста
     const textCase = run.textCase ?? paragraph?.textCase ?? el.textCase;
     if (textCase) {
       node.setRangeTextCase(start, end, textCase);
+    }
+  }
+
+  // ---------- Применяем отступы и интервалы для абзацев ----------
+  for (const paraMeta of paragraphMeta) {
+    if (paraMeta.start < paraMeta.end) {
+      if (paraMeta.indent !== undefined) {
+        const indentVal = Math.max(0, paraMeta.indent);
+        (node as any).setRangeParagraphIndent(paraMeta.start, paraMeta.end, indentVal);
+      } else if (paraMeta.leftIndent !== undefined) {
+        const leftIndentVal = Math.max(0, paraMeta.leftIndent);
+        (node as any).setRangeParagraphIndent(paraMeta.start, paraMeta.end, leftIndentVal);
+      }
+      if (paraMeta.spacingAfter !== undefined) {
+        const spacing = Math.max(0, paraMeta.spacingAfter);
+        (node as any).setRangeParagraphSpacing(paraMeta.start, paraMeta.end, spacing);
+      }
     }
   }
 
@@ -367,7 +383,6 @@ const createShapeNode = (el: RectElement): SceneNode => {
 };
 
 const createImageNode = async (el: ImageElement) => {
-  // Всегда создаём Uint8Array из данных (может быть обычный массив из postMessage)
   const imageData = new Uint8Array(el.data as any);
   const image = figma.createImage(imageData);
   const node = figma.createRectangle();
@@ -407,10 +422,8 @@ let currentX = 0;
 let doneSlides = 0;
 let currentSlideIndex: number | null = null;
 
-// Отправка логов в UI и в консоль
 function sendLog(level: "info" | "warning" | "error", message: string, slideIndex?: number) {
   const idx = slideIndex ?? currentSlideIndex ?? undefined;
-  // Выводим в консоль в зависимости от уровня
   if (level === "error") {
     console.error(message);
   } else if (level === "warning") {
@@ -418,7 +431,6 @@ function sendLog(level: "info" | "warning" | "error", message: string, slideInde
   } else {
     console.log(message);
   }
-  // Отправляем в UI только предупреждения и ошибки
   if (level === "warning" || level === "error") {
     figma.ui.postMessage({ type: "log", level, message, slideIndex: idx });
   }
